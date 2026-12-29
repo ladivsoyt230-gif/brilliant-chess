@@ -17,6 +17,7 @@ import android.view.Window;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.ArrayDeque;
@@ -24,12 +25,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Главный экран: игрок (белые) против бота «Stockfish Lv1» (чёрные).
+ * Главный экран: Witty Alien (белые) против Магнуса Карлсена / бота «Stockfish Lv1» (чёрные).
  *
- * Звуки (вырезаны из присланного mp3), проигрываются очередью и никогда не обрывают друг друга:
- *   start.ogg  0:00–0:05 — в начале каждой партии;
- *   move.ogg   первые 2.0 секунды mp3 (0:00–0:02.0) — после каждого хода игрока;
- *   mate.ogg   1:46–1:51 — при мате, который ставит игрок; после него запускается видео.
+ * Звуки (вырезаны из присланных mp3), проигрываются очередью и никогда не обрывают друг друга:
+ *   start.ogg    0:00–0:05 — в начале каждой партии;
+ *   move.ogg     первые 2.0 секунды mp3 (0:00–0:02.0) — после каждого хода игрока;
+ *   genghis.ogg  00:04–00:06 выбранного mp3 — при срабатывании «Дебюта Чингисхана»;
+ *   mate.ogg     1:46–1:51 — при мате, который ставит игрок; после него запускается видео.
+ *
+ * «Дебют Чингисхана»: если переключатель включён, после первого хода игрока все пешки
+ * соперника (чёрные) превращаются в ладьи и играет genghis.ogg.
  *
  * Иконки:
  *   после любого хода игрока над его фигурой — Brilliant_move_icon;
@@ -49,6 +54,7 @@ public class MainActivity extends Activity implements BoardView.Listener {
     private BoardView board;
     private TextView statusView, movesView;
     private Button newGameBtn;
+    private Switch genghisSwitch;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean botThinking = false;
@@ -61,10 +67,13 @@ public class MainActivity extends Activity implements BoardView.Listener {
     private final List<String> sanList = new ArrayList<>();
 
     private int brilliantSq = -1, blunderSq = -1;
+    private int playerMoves = 0;
+    private boolean genghisApplied = false;
 
     /** Очередь звуков: каждый звук доигрывает до конца, следующие ждут и не прерывают его. */
     private static final int MAX_PENDING_SFX = 8;
     private static final String SFX_MATE = "sounds/mate.ogg";
+    private static final String SFX_GENGHIS = "sounds/genghis.ogg";
     private MediaPlayer sfxPlayer;
     private final ArrayDeque<String> sfxQueue = new ArrayDeque<>();
 
@@ -104,42 +113,84 @@ public class MainActivity extends Activity implements BoardView.Listener {
 
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(12), dp(8), dp(12), dp(8));
+        // Минимальные отступы по бокам — доска занимает почти всю ширину экрана
+        column.setPadding(dp(4), dp(4), dp(4), dp(6));
 
         TextView title = new TextView(this);
         title.setText("\u265B BRILLIANT CHESS");
         title.setTextColor(COL_ACCENT);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLetterSpacing(0.08f);
         title.setGravity(Gravity.CENTER);
         column.addView(title);
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Вы: Brilliant \u2726   Бот: Stockfish Lv1 \u2014 Blunder");
-        subtitle.setTextColor(COL_MUTED);
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        subtitle.setGravity(Gravity.CENTER);
-        column.addView(subtitle);
+        // Соперник — Магнус Карлсен (чёрные, бот)
+        TextView oppBar = new TextView(this);
+        oppBar.setText("\u265A  Магнус Карлсен  \u2022  Stockfish Lv1 \u2014 Blunder");
+        oppBar.setTextColor(COL_TEXT);
+        oppBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        oppBar.setTypeface(Typeface.DEFAULT_BOLD);
+        oppBar.setGravity(Gravity.CENTER);
+        oppBar.setPadding(0, dp(2), 0, 0);
+        column.addView(oppBar);
 
         statusView = new TextView(this);
         statusView.setTextColor(COL_TEXT);
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         statusView.setTypeface(Typeface.DEFAULT_BOLD);
         statusView.setGravity(Gravity.CENTER);
-        statusView.setPadding(0, dp(6), 0, dp(6));
+        statusView.setPadding(0, dp(4), 0, dp(4));
         column.addView(statusView);
 
+        // Контейнер доски: занимает всё свободное место по высоте,
+        // доска в нём максимально большая (квадрат по меньшей стороне) и ровно по центру
+        FrameLayout boardWrap = new FrameLayout(this);
         board = new BoardView(this);
         board.setListener(this);
         board.setGame(chess);
-        column.addView(board, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        boardWrap.addView(board, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+        column.addView(boardWrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Игрок — Witty Alien (белые)
+        TextView playerBar = new TextView(this);
+        playerBar.setText("\u2654  Witty Alien  \u2022  вы играете белыми \u2014 Brilliant \u2726");
+        playerBar.setTextColor(COL_TEXT);
+        playerBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        playerBar.setTypeface(Typeface.DEFAULT_BOLD);
+        playerBar.setGravity(Gravity.CENTER);
+        playerBar.setPadding(0, dp(2), 0, dp(2));
+        column.addView(playerBar);
+
+        // Переключатель «Дебют Чингисхана»
+        LinearLayout genghisRow = new LinearLayout(this);
+        genghisRow.setOrientation(LinearLayout.HORIZONTAL);
+        genghisRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        genghisSwitch = new Switch(this);
+        genghisSwitch.setText("Дебют Чингисхана");
+        genghisSwitch.setTextColor(COL_TEXT);
+        genghisSwitch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        genghisSwitch.setTypeface(Typeface.DEFAULT_BOLD);
+        genghisRow.addView(genghisSwitch, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView genghisHint = new TextView(this);
+        genghisHint.setText("пешки Магнуса \u2192 ладьи \u265C");
+        genghisHint.setTextColor(COL_MUTED);
+        genghisHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        genghisHint.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        genghisRow.addView(genghisHint, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        column.addView(genghisRow);
 
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
-        bottom.setPadding(0, dp(8), 0, 0);
+        bottom.setPadding(0, dp(4), 0, 0);
 
         newGameBtn = new Button(this);
         newGameBtn.setText("Новая партия");
@@ -156,14 +207,14 @@ public class MainActivity extends Activity implements BoardView.Listener {
             }
         });
         bottom.addView(newGameBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(42)));
 
         movesView = new TextView(this);
         movesView.setText("Ходов пока нет");
         movesView.setTextColor(COL_MUTED);
-        movesView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        movesView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         movesView.setMaxLines(2);
-        movesView.setPadding(dp(12), 0, 0, 0);
+        movesView.setPadding(dp(10), 0, 0, 0);
         bottom.addView(movesView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -192,6 +243,8 @@ public class MainActivity extends Activity implements BoardView.Listener {
         sanList.clear();
         brilliantSq = -1;
         blunderSq = -1;
+        playerMoves = 0;
+        genghisApplied = false;
 
         board.clearSelection();
         board.setLastMove(-1, -1);
@@ -201,7 +254,7 @@ public class MainActivity extends Activity implements BoardView.Listener {
 
         movesView.setText("Ходов пока нет");
         statusView.setTextColor(COL_TEXT);
-        statusView.setText("Ваш ход \u2014 белые");
+        statusView.setText("Ход Witty Alien \u2014 белые");
         newGameBtn.setEnabled(true);
 
         if (withSound) {
@@ -361,10 +414,39 @@ public class MainActivity extends Activity implements BoardView.Listener {
         // Любой ход игрока — первые 2.0 секунды звука (встаёт в очередь, не прерывая предыдущий)
         enqueueSfx("sounds/move.ogg");
 
+        playerMoves++;
+        boolean genghisNow = false;
+        // «Дебют Чингисхана»: после первого хода игрока все пешки соперника становятся ладьями
+        if (playerMoves == 1 && genghisSwitch != null && genghisSwitch.isChecked() && !genghisApplied) {
+            applyGenghisOpening();
+            genghisNow = true;
+            statusView.setTextColor(COL_ACCENT);
+            statusView.setText("Дебют Чингисхана! Пешки Магнуса \u2014 ладьи \u265C");
+        }
+
         botThinking = true;
-        statusView.setTextColor(COL_MUTED);
-        statusView.setText("Stockfish Lv1 думает\u2026");
-        handler.postDelayed(botTask, 600);
+        if (!genghisNow) {
+            statusView.setTextColor(COL_MUTED);
+            statusView.setText("Магнус Карлсен думает\u2026");
+        }
+        handler.postDelayed(botTask, genghisNow ? 900 : 600);
+    }
+
+    /** Дебют Чингисхана: превращает все пешки чёрных (соперника) в ладьи и запускает звук. */
+    private void applyGenghisOpening() {
+        genghisApplied = true;
+        boolean any = false;
+        for (int i = 0; i < 64; i++) {
+            if (chess.board[i] == (Chess.PAWN | Chess.BLACK)) {
+                chess.board[i] = Chess.ROOK | Chess.BLACK;
+                any = true;
+            }
+        }
+        if (any) {
+            chess.ep = -1;
+            enqueueSfx(SFX_GENGHIS);
+            board.invalidate();
+        }
     }
 
     // ------------------------------------------------------------------ ход бота
@@ -405,7 +487,7 @@ public class MainActivity extends Activity implements BoardView.Listener {
             gameOver = true;
             if (playerInCheck) {
                 statusView.setTextColor(COL_RED);
-                statusView.setText("Мат. Бот Stockfish Lv1 победил \uD83D\uDE08");
+                statusView.setText("Мат. Магнус Карлсен победил \uD83D\uDE08");
             } else {
                 statusView.setTextColor(COL_MUTED);
                 statusView.setText("Пат \u2014 ничья");
@@ -427,7 +509,8 @@ public class MainActivity extends Activity implements BoardView.Listener {
 
     /** Добавляет звук в очередь. Текущий звук никогда не обрывается — следующий ждёт своей очереди. */
     private void enqueueSfx(String path) {
-        if (!SFX_MATE.equals(path) && sfxQueue.size() >= MAX_PENDING_SFX) {
+        if (!SFX_MATE.equals(path) && !SFX_GENGHIS.equals(path)
+                && sfxQueue.size() >= MAX_PENDING_SFX) {
             return; // защита от бесконечной очереди при очень быстрой игре
         }
         sfxQueue.addLast(path);
