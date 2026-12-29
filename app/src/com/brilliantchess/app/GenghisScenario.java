@@ -13,17 +13,24 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * «Дебют Чингисхана» — сценарная шахматная постановка (~30 секунд) по мотивам
- * debyut_chingiskhana_scenario.txt.
+ * «Дебют Чингисхана» — сценарная шахматная постановка (~30 секунд).
  *
- * Слои независимы:
- *  1) аудио: целиком файл sounds/genghis_full.mp3 без изменений;
- *  2) анимация доски: BoardView (подсветки, «??»/«!!», перекраска короля,
- *     превращение пешек в ладьи, перелёты фигур, появление ферзей, зелёная горизонталь);
- *  3) субтитры и события: текущая фраза, таймкод и события запускаются строго
- *     по позиции воспроизведения аудио (MediaPlayer.getCurrentPosition()).
+ * Аудио: целиком sounds/genghis_full.mp3 (без изменений).
+ * Все события и анимации запускаются по позиции воспроизведения аудио
+ * (MediaPlayer.getCurrentPosition()), а не по завершению предыдущих анимаций.
  *
- * Если аудио не удалось запустить, сценарий всё равно проигрывается по системным часам.
+ * Порядок действий:
+ *   - ход белой пешкой e2-e4, иконка Blunder (blunder.png) на e4;
+ *   - сразу после вопроса «Что делать, если… дебютом Чингисхана?» чёрные пешки
+ *     по очереди слева направо (a7 → h7) превращаются в ладьи;
+ *   - белый король e1 перекрашивается в чёрного, иконка Brilliant (brilliant.png);
+ *   - ладьи слева направо съедают всех белых (фигуры и пешки), кроме пешки e4,
+ *     и возвращаются на 7-ю горизонталь;
+ *   - вокруг белой пешки e4 по очереди (по кругу) появляются чёрные ферзи и остаются
+ *     держать её в плену до конца;
+ *   - ладьи слева направо съедают свои фигуры на 8-й горизонтали и встают в ряд a8–h8
+ *     в самом верху доски;
+ *   - верхняя горизонталь подсвечивается зелёным, объявляется победа.
  */
 public final class GenghisScenario {
 
@@ -37,8 +44,6 @@ public final class GenghisScenario {
     private static final int COL_RED = 0xFFFF6B6B;
     private static final int FLASH_YELLOW = 0x66FFD54F;
     private static final int FLASH_CYAN = 0x664FC3F7;
-    private static final int FLASH_BLUE = 0xFF4FC3F7;
-    private static final int RANK_YELLOW = 0x55FFD54F;
     private static final int RANK_GOLD = 0x55F2C14E;
     private static final int RANK_GREEN = 0x5533DD55;
 
@@ -55,36 +60,59 @@ public final class GenghisScenario {
             "«…оказывается, что ладьи стоят ровно в ряд, а значит партия автоматически выиграна»."
     };
 
-    // Таймкоды событий из раздела 3 сценария + промежуточные кадры анимации
+    // Таймкоды событий (мс). Промежуточные анимации (перекраска короля, превращения,
+    // появление ферзей, съедание фигур) ведутся в updateContinuous по этим же часам.
+    private static final int EV_PAWN_SLIDE = 2000;
+    private static final int EV_PAWN_E4 = 4000;
+    private static final int EV_BLUNDER = 5000;
+    private static final int EV_CONVERT_START = 6800;
+    private static final int EV_KING_HIGHLIGHT = 7800;
+    private static final int EV_RECOLOR_START = 8000;
+    private static final int EV_KING_CHANGED = 10000;
+    private static final int EV_BRILLIANT = 12000;
+    private static final int EV_SWEEP_START = 13000;
+    private static final int EV_QUEENS_START = 17000;
+    private static final int EV_TOP_SWEEP_START = 21000;
+    private static final int EV_TOP_SWEEP_END = 25000;
+    private static final int EV_CHECK_FORMATION = 26000;
+    private static final int EV_FINAL_POSITION = 28000;
+    private static final int EV_GREEN_RANK = 29000;
+    private static final int EV_VICTORY = 30000;
+
+    // Превращение пешек в ладьи слева направо: 8 пешек по 110 мс (6.8–7.57 с)
+    private static final int CONVERT_STEP = 110;
+    private static final int CONVERT_ANIM = 170;
+    // Ладьи едят белых слева направо: файлы a,b,c,d,f,g,h (e пропускаем — там пешка e4)
+    private static final int[] SWEEP_FILES = {0, 1, 2, 3, 5, 6, 7};
+    private static final int SWEEP_SLOT = 300;
+    private static final int SWEEP_END = EV_SWEEP_START + SWEEP_FILES.length * SWEEP_SLOT; // 15100
+    // Ферзи появляются по кругу вокруг e4, по одному каждые 140 мс
+    private static final int[] QUEEN_SQS = {35, 36, 37, 29, 21, 20, 19, 27};
+    private static final int QUEEN_STEP = 140;
+    private static final int QUEEN_ANIM = 220;
+    // Ладьи едят свои фигуры на 8-й горизонтали слева направо: 8 ладей по 500 мс (21–25 с)
+    private static final int TOP_SLOT = 500;
+    private static final int TOP_SLIDE = 300;
+
     private static final int[] EVENT_TIMES = {
-            0,      // 0  начало: исходная позиция
-            2000,   // 1  выделяется белая пешка e2, начинается ход на e4
-            4000,   // 2  PAWN_E4: пешка на e4
-            5000,   // 3  BAD_MOVE: красная отметка «??»
-            7000,   // 4  выделяется белый король e1
-            8000,   // 5  KING_RECOLOR: начало перекраски
-            10000,  // 6  KING_CHANGED: чёрный король на e1
-            12000,  // 7  голубая отметка «!!»
-            13000,  // 8  выделяются чёрные пешки (7-я горизонталь)
-            14000,  // 9  ARMY_CONVERT: пешки → ладьи
-            15000,  // 10 ARMY_SWITCH: ладьи летят к новому королю, белые фигуры исчезают
-            16000,  // 11 армия заняла новую позицию (ладьи на 2-й горизонтали)
-            17000,  // 12 LAST_PAWN: остаётся одна белая пешка e4
-            18000,  // 13 QUEENS_SPAWN: первые ферзи
-            18700,  // 14 ещё ферзи
-            19400,  // 15 ещё ферзи
-            20100,  // 16 последние ферзи окружения
-            21000,  // 17 ATTACK_START: ферзи начинают движение
-            22000,  // 18 ферзи занимают новые клетки (7-я горизонталь)
-            23000,  // 19 ладьи перестраиваются
-            23800,  // 20 ладьи перестроились (3-я горизонталь)
-            24000,  // 21 оставшиеся фигуры противника исчезают (8-я горизонталь)
-            25000,  // 22 фокус на ладьях, движение к финальному ряду
-            26000,  // 23 ROOK_FORMATION: ладьи выстроены в ряд (6-я горизонталь)
-            27000,  // 24 проверка расположения фигур
-            28000,  // 25 финальная позиция
-            29000,  // 26 VICTORY: верхняя горизонталь подсвечена зелёным
-            30000   // 27 победа
+            0,                    // 0 старт: исходная позиция
+            EV_PAWN_SLIDE,        // 1 выделение e2 и ход пешки на e4
+            EV_PAWN_E4,           // 2 пешка на e4
+            EV_BLUNDER,           // 3 иконка Blunder на e4
+            EV_CONVERT_START,     // 4 снять Blunder, пешки → ладьи слева направо
+            EV_KING_HIGHLIGHT,    // 5 выделить короля e1
+            EV_KING_CHANGED,      // 6 король e1 стал чёрным
+            EV_BRILLIANT,         // 7 иконка Brilliant на e1
+            EV_SWEEP_START,       // 8 снять Brilliant, ладьи едят белых слева направо
+            SWEEP_END,            // 9 белые (кроме e4) съедены, ладьи вернулись на 7-ю горизонталь
+            16000,                // 10 подсветить последнюю пешку e4 (начало «плена»)
+            EV_QUEENS_START,      // 11 ферзи по очереди окружают e4
+            EV_TOP_SWEEP_START,   // 12 ладьи едят свои фигуры сверху слева направо
+            EV_TOP_SWEEP_END,     // 13 ладьи встали в ряд на 8-й горизонтали
+            EV_CHECK_FORMATION,   // 14 проверка расположения фигур
+            EV_FINAL_POSITION,    // 15 финальная позиция
+            EV_GREEN_RANK,        // 16 верхняя горизонталь зелёная
+            EV_VICTORY            // 17 победа
     };
 
     private final Activity activity;
@@ -104,10 +132,12 @@ public final class GenghisScenario {
     private boolean audioFailed = false;
     private long fallbackStartUptime = 0L;
 
-    // Активный «перелёт» группы фигур
-    private int[] slideFrom = null, slideTo = null;
-    private int slidePiece = 0;
-    private int slideStart = 0, slideEnd = 0;
+    // «Перелёт» одиночной пешки e2→e4
+    private int pawnFrom = -1, pawnTo = -1, pawnSlideStart = 0, pawnSlideEnd = 0;
+
+    // По очереди превращённые пешки и появившиеся ферзи (для анимации появления)
+    private final boolean[] rooksConverted = new boolean[8];
+    private final boolean[] queensPlaced = new boolean[8];
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -121,7 +151,6 @@ public final class GenghisScenario {
             if (lastPos >= VICTORY_MS) showVictory();
             if (!running) return;
             if (lastPos >= DURATION_MS) {
-                // Конец сценария (в т.ч. если аудио не запустилось и идём по системным часам)
                 finishInternal();
                 return;
             }
@@ -149,10 +178,14 @@ public final class GenghisScenario {
         nextEvent = 0;
         lastSubtitle = -1;
         lastSec = -1;
-        slideFrom = null;
-        slideTo = null;
-        slideEnd = 0;
+        pawnFrom = -1;
+        pawnTo = -1;
+        pawnSlideEnd = 0;
         audioFailed = false;
+        for (int i = 0; i < 8; i++) {
+            rooksConverted[i] = false;
+            queensPlaced[i] = false;
+        }
 
         chess.reset();
         board.clearSelection();
@@ -171,14 +204,16 @@ public final class GenghisScenario {
         running = false;
         handler.removeCallbacks(ticker);
         releasePlayer();
-        slideFrom = null;
-        slideTo = null;
-        slideEnd = 0;
+        pawnFrom = -1;
+        pawnTo = -1;
+        pawnSlideEnd = 0;
         board.clearSlides();
         board.clearRecolor();
         board.clearFlash();
         board.clearMark();
         board.clearRankHighlight();
+        board.clearSpawns();
+        board.clearIcons();
         board.invalidate();
     }
 
@@ -276,27 +311,6 @@ public final class GenghisScenario {
         }
     }
 
-    private static int[] range(int from, int toExclusive) {
-        int[] a = new int[toExclusive - from];
-        for (int i = 0; i < a.length; i++) a[i] = from + i;
-        return a;
-    }
-
-    private void startSlide(int[] from, int[] to, int piece, int startMs, int endMs) {
-        slideFrom = from;
-        slideTo = to;
-        slidePiece = piece;
-        slideStart = startMs;
-        slideEnd = endMs;
-    }
-
-    private void endSlide() {
-        slideFrom = null;
-        slideTo = null;
-        slideEnd = 0;
-        board.clearSlides();
-    }
-
     private void applyEvent(int index) {
         switch (index) {
             case 0:
@@ -304,25 +318,31 @@ public final class GenghisScenario {
                 break;
             case 1:
                 board.setFlash(12, FLASH_YELLOW); // e2
-                startSlide(new int[]{12}, new int[]{28}, Chess.PAWN | Chess.WHITE, 2000, 4000);
+                pawnFrom = 12;
+                pawnTo = 28;
+                pawnSlideStart = EV_PAWN_SLIDE;
+                pawnSlideEnd = EV_PAWN_E4;
                 break;
             case 2:
                 chess.board[12] = 0;
                 chess.board[28] = Chess.PAWN | Chess.WHITE; // e4
-                endSlide();
+                pawnFrom = -1;
+                pawnTo = -1;
+                pawnSlideEnd = 0;
+                board.clearSlides();
                 board.clearFlash();
                 board.setLastMove(12, 28);
                 break;
             case 3:
                 board.clearFlash();
-                board.setMark(28, "??", COL_RED);
+                board.setBlunder(28); // иконка Blunder вместо «??» на e4
                 break;
             case 4:
-                board.clearMark();
-                board.setFlash(4, FLASH_YELLOW); // e1
+                board.clearBlunder();
+                // дальше пешки a7..h7 превращаются в ладьи слева направо в updateContinuous
                 break;
             case 5:
-                // плавная перекраска идёт в updateContinuous (8000..10000)
+                board.setFlash(4, FLASH_YELLOW); // король e1
                 break;
             case 6:
                 chess.board[4] = Chess.KING | Chess.BLACK; // чёрный король на e1
@@ -330,113 +350,157 @@ public final class GenghisScenario {
                 board.clearFlash();
                 break;
             case 7:
-                board.setMark(4, "!!", FLASH_BLUE);
+                board.setBrilliant(4); // иконка Brilliant вместо «!!» на e1
                 break;
             case 8:
-                board.clearMark();
-                board.setRankHighlight(6, RANK_YELLOW); // 7-я горизонталь: чёрные пешки
+                board.clearBrilliant();
+                // дальше ладьи слева направо едят белых в updateContinuous
                 break;
             case 9:
-                for (int i = 48; i < 56; i++) {
-                    if (chess.board[i] == (Chess.PAWN | Chess.BLACK)) {
-                        chess.board[i] = Chess.ROOK | Chess.BLACK;
-                    }
+                // финализация: белые (кроме пешки e4) съедены, ладьи снова на 7-й горизонтали
+                for (int f : SWEEP_FILES) {
+                    chess.board[8 + f] = 0;
+                    chess.board[f] = 0;
+                    chess.board[48 + f] = Chess.ROOK | Chess.BLACK;
                 }
+                board.clearSlides();
                 break;
             case 10:
-                // Остальные белые фигуры исчезают, ладьи летят к новому королю (на 2-ю горизонталь)
-                for (int i = 0; i < 64; i++) {
-                    int p = chess.board[i];
-                    if (p != 0 && Chess.colorOf(p) == Chess.WHITE
-                            && !(i == 28 && Chess.typeOf(p) == Chess.PAWN)) {
-                        chess.board[i] = 0;
-                    }
-                }
-                board.clearRankHighlight();
-                startSlide(range(48, 56), range(8, 16), Chess.ROOK | Chess.BLACK, 15000, 16000);
-                break;
-            case 11:
-                for (int i = 48; i < 56; i++) chess.board[i] = 0;
-                for (int i = 8; i < 16; i++) chess.board[i] = Chess.ROOK | Chess.BLACK;
-                endSlide();
-                break;
-            case 12:
                 board.setFlash(28, FLASH_CYAN); // последняя белая пешка e4
                 break;
+            case 11:
+                // ферзи начинают появляться по очереди в updateContinuous (и остаются в плену)
+                break;
+            case 12:
+                board.clearFlash();
+                // дальше ладьи слева направо едят свои фигуры на 8-й горизонтали
+                break;
             case 13:
-                chess.board[27] = Chess.QUEEN | Chess.BLACK; // d4
-                chess.board[29] = Chess.QUEEN | Chess.BLACK; // f4
+                for (int f = 0; f < 8; f++) {
+                    chess.board[48 + f] = 0;
+                    chess.board[56 + f] = Chess.ROOK | Chess.BLACK;
+                }
+                board.clearSlides();
                 break;
             case 14:
-                chess.board[19] = Chess.QUEEN | Chess.BLACK; // d3
-                chess.board[21] = Chess.QUEEN | Chess.BLACK; // f3
+                board.setRankHighlight(7, RANK_GOLD); // 8-я горизонталь — ряд ладей
                 break;
             case 15:
-                chess.board[35] = Chess.QUEEN | Chess.BLACK; // d5
-                chess.board[37] = Chess.QUEEN | Chess.BLACK; // f5
+                board.clearRankHighlight();
                 break;
             case 16:
-                chess.board[20] = Chess.QUEEN | Chess.BLACK; // e3
-                chess.board[36] = Chess.QUEEN | Chess.BLACK; // e5
-                break;
-            case 17:
-                board.clearFlash();
-                int[] qFrom = {27, 29, 19, 21, 35, 37, 20, 36};
-                startSlide(qFrom, range(48, 56), Chess.QUEEN | Chess.BLACK, 21000, 22000);
-                break;
-            case 18:
-                int[] qFrom2 = {27, 29, 19, 21, 35, 37, 20, 36};
-                for (int i = 0; i < qFrom2.length; i++) chess.board[qFrom2[i]] = 0;
-                for (int i = 48; i < 56; i++) chess.board[i] = Chess.QUEEN | Chess.BLACK;
-                endSlide();
-                break;
-            case 19:
-                startSlide(range(8, 16), range(16, 24), Chess.ROOK | Chess.BLACK, 23000, 23800);
-                break;
-            case 20:
-                for (int i = 8; i < 16; i++) chess.board[i] = 0;
-                for (int i = 16; i < 24; i++) chess.board[i] = Chess.ROOK | Chess.BLACK;
-                endSlide();
-                break;
-            case 21:
-                for (int i = 56; i < 64; i++) chess.board[i] = 0; // оставшиеся фигуры противника
-                break;
-            case 22:
-                board.clearRankHighlight();
-                startSlide(range(16, 24), range(40, 48), Chess.ROOK | Chess.BLACK, 25000, 26000);
-                break;
-            case 23:
-                for (int i = 16; i < 24; i++) chess.board[i] = 0;
-                for (int i = 40; i < 48; i++) chess.board[i] = Chess.ROOK | Chess.BLACK;
-                endSlide();
-                break;
-            case 24:
-                board.setRankHighlight(5, RANK_GOLD); // 6-я горизонталь — ряд ладей
-                break;
-            case 25:
-                board.clearRankHighlight();
-                break;
-            case 26:
                 board.setRankHighlight(7, RANK_GREEN); // верхняя горизонталь зелёная
                 break;
-            case 27:
+            case 17:
                 showVictory();
                 break;
         }
         board.invalidate();
     }
 
+    // ------------------------------------------------------------------ непрерывные анимации
+
     private void updateContinuous(int pos) {
-        if (slideFrom != null && slideEnd > slideStart && pos >= slideStart && pos <= slideEnd) {
-            float t = (pos - slideStart) / (float) (slideEnd - slideStart);
-            List<BoardView.Slide> list = new ArrayList<>(slideFrom.length);
-            for (int i = 0; i < slideFrom.length; i++) {
-                list.add(new BoardView.Slide(slidePiece, slideFrom[i], slideTo[i], t));
-            }
-            board.setSlides(list);
+        // 1. Пешка e2 → e4 (плавный перелёт 2–4 с)
+        if (pawnFrom >= 0 && pawnSlideEnd > pawnSlideStart && pos >= pawnSlideStart) {
+            float t = Math.min(1f, (pos - pawnSlideStart) / (float) (pawnSlideEnd - pawnSlideStart));
+            List<BoardView.Slide> one = new ArrayList<>(1);
+            one.add(new BoardView.Slide(Chess.PAWN | Chess.WHITE, pawnFrom, pawnTo, t));
+            board.setSlides(one);
         }
-        if (pos >= 8000 && pos < 10000) {
-            board.setRecolor(4, (pos - 8000) / 2000f);
+
+        // 2. Пешки чёрных превращаются в ладьи слева направо (a7 → h7), по очереди и плавно
+        if (pos >= EV_CONVERT_START && pos < EV_SWEEP_START) {
+            for (int i = 0; i < 8; i++) {
+                int start = EV_CONVERT_START + i * CONVERT_STEP;
+                if (pos < start) continue;
+                int sq = 48 + i;
+                if (!rooksConverted[i]) {
+                    rooksConverted[i] = true;
+                    if (chess.board[sq] == (Chess.PAWN | Chess.BLACK)) {
+                        chess.board[sq] = Chess.ROOK | Chess.BLACK;
+                        board.setFlash(sq, FLASH_YELLOW);
+                    }
+                }
+                if (pos < start + CONVERT_ANIM) {
+                    board.setSpawn(sq, (pos - start) / (float) CONVERT_ANIM);
+                } else {
+                    board.clearSpawn(sq);
+                }
+            }
+        }
+
+        // 3. Перекраска белого короля e1 в чёрного (8–10 с)
+        if (pos >= EV_RECOLOR_START && pos < EV_KING_CHANGED) {
+            board.setRecolor(4, (pos - EV_RECOLOR_START) / 2000f);
+        }
+
+        // 4. Ладьи слева направо съедают всех белых, кроме пешки e4
+        if (pos >= EV_SWEEP_START && pos < SWEEP_END) {
+            List<BoardView.Slide> slides = new ArrayList<>(1);
+            for (int idx = 0; idx < SWEEP_FILES.length; idx++) {
+                int f = SWEEP_FILES[idx];
+                int s0 = EV_SWEEP_START + idx * SWEEP_SLOT;
+                int u = pos - s0;
+                if (u < 0) continue;
+                int sq7 = 48 + f, sq2 = 8 + f, sq1 = f;
+                // съедает пешку на f2 (по прибытии), затем фигуру на f1, затем возвращается
+                if (u >= 100) chess.board[sq2] = 0;
+                if (u >= 180) chess.board[sq1] = 0;
+                if (u < SWEEP_SLOT) {
+                    chess.board[sq7] = 0;
+                    if (u < 100) {
+                        slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
+                                sq7, sq2, u / 100f));
+                    } else if (u < 180) {
+                        slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
+                                sq2, sq1, (u - 100) / 80f));
+                    } else {
+                        slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
+                                sq1, sq7, (u - 180) / 120f));
+                    }
+                } else {
+                    chess.board[sq7] = Chess.ROOK | Chess.BLACK; // вернулась на 7-ю горизонталь
+                }
+            }
+            board.setSlides(slides);
+        }
+
+        // 5. Ферзи по очереди по кругу плавно появляются вокруг белой пешки e4 и остаются в плену
+        if (pos >= EV_QUEENS_START) {
+            for (int i = 0; i < QUEEN_SQS.length; i++) {
+                int start = EV_QUEENS_START + i * QUEEN_STEP;
+                if (pos < start) continue;
+                int sq = QUEEN_SQS[i];
+                if (!queensPlaced[i]) {
+                    queensPlaced[i] = true;
+                    chess.board[sq] = Chess.QUEEN | Chess.BLACK;
+                }
+                if (pos < start + QUEEN_ANIM) {
+                    board.setSpawn(sq, (pos - start) / (float) QUEEN_ANIM);
+                } else {
+                    board.clearSpawn(sq);
+                }
+            }
+        }
+
+        // 6. Ладьи слева направо съедают свои фигуры на 8-й горизонтали и встают в ряд
+        if (pos >= EV_TOP_SWEEP_START && pos < EV_TOP_SWEEP_END) {
+            List<BoardView.Slide> slides = new ArrayList<>(1);
+            for (int f = 0; f < 8; f++) {
+                int s0 = EV_TOP_SWEEP_START + f * TOP_SLOT;
+                int u = pos - s0;
+                if (u < 0) continue;
+                int sq7 = 48 + f, sq8 = 56 + f;
+                chess.board[sq7] = 0;
+                if (u < TOP_SLIDE) {
+                    slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
+                            sq7, sq8, u / (float) TOP_SLIDE));
+                } else {
+                    chess.board[sq8] = Chess.ROOK | Chess.BLACK; // своя фигура сверху съедена
+                }
+            }
+            board.setSlides(slides);
         }
     }
 

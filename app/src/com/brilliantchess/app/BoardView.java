@@ -61,6 +61,8 @@ public class BoardView extends View {
     private final java.util.List<Slide> slides = new java.util.ArrayList<>();
     private final Paint markFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint markStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    // Плавное появление фигуры на клетке: sq -> прогресс 0..1
+    private final android.util.SparseArray<Float> spawns = new android.util.SparseArray<>();
 
     /** Летящая фигура сценарной анимации: от fromSq к toSq, t = 0..1. */
     public static final class Slide {
@@ -83,7 +85,28 @@ public class BoardView extends View {
         recolorSq = -1;
         recolorT = 0f;
         slides.clear();
+        spawns.clear();
         invalidate();
+    }
+
+    /** Прогресс появления фигуры на клетке (0..1): масштаб от 0.25 до 1. */
+    public void setSpawn(int sq, float t) {
+        spawns.put(sq, Math.max(0f, Math.min(1f, t)));
+        invalidate();
+    }
+
+    public void clearSpawn(int sq) {
+        if (spawns.indexOfKey(sq) >= 0) {
+            spawns.remove(sq);
+            invalidate();
+        }
+    }
+
+    public void clearSpawns() {
+        if (spawns.size() > 0) {
+            spawns.clear();
+            invalidate();
+        }
     }
 
     public void setFlash(int sq, int color) {
@@ -328,13 +351,20 @@ public class BoardView extends View {
             int p = chess.board[sq];
             if (p == 0) continue;
             int col = sq & 7, row = 7 - (sq >> 3);
-            drawPiece(canvas, p, col * s, row * s, s, sq);
+            float scale = 1f;
+            int spIdx = spawns.indexOfKey(sq);
+            if (spIdx >= 0) {
+                float t = spawns.valueAt(spIdx);
+                // Быстрое упругое появление: 0.25 → 1.0 с лёгким перелётом
+                scale = 0.25f + 0.75f * t + 0.14f * (float) Math.sin(Math.PI * t);
+            }
+            drawPiece(canvas, p, col * s, row * s, s, sq, scale);
         }
         for (int i = 0; i < slides.size(); i++) {
             Slide sl = slides.get(i);
             float fx = (sl.fromSq & 7) * s, fy = (7 - (sl.fromSq >> 3)) * s;
             float tx = (sl.toSq & 7) * s, ty = (7 - (sl.toSq >> 3)) * s;
-            drawPiece(canvas, sl.piece, fx + (tx - fx) * sl.t, fy + (ty - fy) * sl.t, s, -1);
+            drawPiece(canvas, sl.piece, fx + (tx - fx) * sl.t, fy + (ty - fy) * sl.t, s, -1, 1f);
         }
 
         // 4. Иконки Brilliant (игрок) и Blunder (бот) в левом верхнем углу клетки
@@ -356,10 +386,10 @@ public class BoardView extends View {
         }
     }
 
-    private void drawPiece(Canvas c, int p, float x, float y, float s, int sq) {
+    private void drawPiece(Canvas c, int p, float x, float y, float s, int sq, float scale) {
         int color = p & 24, t = p & 7;
         String g = GLYPH[t];
-        float size = s * 0.90f;
+        float size = s * 0.90f * scale;
         glyphFill.setTextSize(size);
         glyphStroke.setTextSize(size);
         Paint.FontMetrics fm = glyphFill.getFontMetrics();
@@ -375,7 +405,7 @@ public class BoardView extends View {
             strokeColor = blendColor(0xFF2B2B2B, 0xFFF3E7C9, recolorT);
         }
 
-        glyphStroke.setStrokeWidth(s * (white ? 0.05f : 0.04f));
+        glyphStroke.setStrokeWidth(s * scale * (white ? 0.05f : 0.04f));
         glyphStroke.setColor(strokeColor);
         c.drawText(g, cx, cy, glyphStroke);
         glyphFill.setColor(fillColor);
