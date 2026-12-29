@@ -1,0 +1,53 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install ffmpeg (для сборки bootanimation.zip из видео)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Build APK (aapt2 + javac + d8 + zipalign + apksigner)
+        run: bash tools/build.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BrilliantChess-apk
+          path: dist/BrilliantChess.apk
+
+      - name: Publish / update "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/BrilliantChess.apk --clobber
+            gh release edit latest --title "Brilliant Chess — APK (latest)" \
+              --notes "APK, собранный GitHub Actions (run ${{ github.run_number }}, коммит ${{ github.sha }}). Скачай BrilliantChess.apk и открой на телефоне для установки." \
+              --latest
+          else
+            gh release create latest dist/BrilliantChess.apk \
+              --title "Brilliant Chess — APK (latest)" \
+              --notes "APK, собранный GitHub Actions (run ${{ github.run_number }}, коммит ${{ github.sha }}). Скачай BrilliantChess.apk и открой на телефоне для установки." \
+              --latest
+          fi

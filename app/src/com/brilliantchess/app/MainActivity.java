@@ -1,0 +1,531 @@
+package com.brilliantchess.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
+import android.graphics.Typeface;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Главный экран: игрок (белые) против бота «Stockfish Lv1» (чёрные).
+ *
+ * Звуки (вырезаны из присланного mp3):
+ *   start.ogg  0:00–0:05 — в начале каждой партии;
+ *   move.ogg   1:42–1:46 — после каждого хода игрока;
+ *   mate.ogg   1:46–1:51 — при мате, который ставит игрок; после него запускается видео.
+ *
+ * Иконки:
+ *   после любого хода игрока над его фигурой — Brilliant_move_icon;
+ *   после любого хода бота над его фигурой — Blunder_icon.
+ */
+public class MainActivity extends Activity implements BoardView.Listener {
+
+    private static final int COL_BG = 0xFF0E1118;
+    private static final int COL_PANEL = 0xFF161B25;
+    private static final int COL_ACCENT = 0xFFF2C14E;
+    private static final int COL_MUTED = 0xFF9AA5B8;
+    private static final int COL_TEXT = 0xFFF5F7FA;
+    private static final int COL_RED = 0xFFFF6B6B;
+
+    private Chess chess;
+    private Bot bot;
+    private BoardView board;
+    private TextView statusView, movesView;
+    private Button newGameBtn;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private boolean botThinking = false;
+    private boolean gameOver = false;
+    private boolean mateSequence = false;
+    private boolean videoLaunched = false;
+
+    private int selected = -1;
+    private List<Integer> selectedMoves = new ArrayList<>();
+    private final List<String> sanList = new ArrayList<>();
+
+    private int brilliantSq = -1, blunderSq = -1;
+
+    private MediaPlayer sfxPlayer, matePlayer;
+
+    private final Runnable botTask = new Runnable() {
+        @Override
+        public void run() {
+            doBotMove();
+        }
+    };
+
+    private final Runnable mateFallback = new Runnable() {
+        @Override
+        public void run() {
+            if (mateSequence && !videoLaunched) launchVideo();
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Window w = getWindow();
+        w.setStatusBarColor(COL_BG);
+        w.setNavigationBarColor(COL_BG);
+        chess = new Chess();
+        bot = new Bot(System.currentTimeMillis());
+        buildUi();
+        newGame(true);
+    }
+
+    private int dp(float v) {
+        return (int) (getResources().getDisplayMetrics().density * v + 0.5f);
+    }
+
+    private void buildUi() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(COL_BG);
+
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        TextView title = new TextView(this);
+        title.setText("\u265B BRILLIANT CHESS");
+        title.setTextColor(COL_ACCENT);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLetterSpacing(0.08f);
+        title.setGravity(Gravity.CENTER);
+        column.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Вы: Brilliant \u2726   Бот: Stockfish Lv1 \u2014 Blunder");
+        subtitle.setTextColor(COL_MUTED);
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subtitle.setGravity(Gravity.CENTER);
+        column.addView(subtitle);
+
+        statusView = new TextView(this);
+        statusView.setTextColor(COL_TEXT);
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        statusView.setTypeface(Typeface.DEFAULT_BOLD);
+        statusView.setGravity(Gravity.CENTER);
+        statusView.setPadding(0, dp(6), 0, dp(6));
+        column.addView(statusView);
+
+        board = new BoardView(this);
+        board.setListener(this);
+        board.setGame(chess);
+        column.addView(board, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(0, dp(8), 0, 0);
+
+        newGameBtn = new Button(this);
+        newGameBtn.setText("Новая партия");
+        newGameBtn.setAllCaps(false);
+        newGameBtn.setTextColor(0xFF1A1205);
+        newGameBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        newGameBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        newGameBtn.setBackgroundColor(COL_ACCENT);
+        newGameBtn.setPadding(dp(14), 0, dp(14), 0);
+        newGameBtn.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override
+            public void onClick(android.view.View v) {
+                if (!mateSequence) newGame(true);
+            }
+        });
+        bottom.addView(newGameBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(46)));
+
+        movesView = new TextView(this);
+        movesView.setText("Ходов пока нет");
+        movesView.setTextColor(COL_MUTED);
+        movesView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        movesView.setMaxLines(2);
+        movesView.setPadding(dp(12), 0, 0, 0);
+        bottom.addView(movesView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        column.addView(bottom);
+
+        root.addView(column, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+    }
+
+    // ------------------------------------------------------------------ партия
+
+    private void newGame(boolean withSound) {
+        if (mateSequence) return;
+        handler.removeCallbacks(botTask);
+        handler.removeCallbacks(mateFallback);
+        stopSfx();
+        stopMate();
+
+        chess.reset();
+        bot = new Bot(System.currentTimeMillis());
+        botThinking = false;
+        gameOver = false;
+        selected = -1;
+        selectedMoves.clear();
+        sanList.clear();
+        brilliantSq = -1;
+        blunderSq = -1;
+
+        board.clearSelection();
+        board.setLastMove(-1, -1);
+        board.setCheck(-1);
+        board.clearIcons();
+        board.invalidate();
+
+        movesView.setText("Ходов пока нет");
+        statusView.setTextColor(COL_TEXT);
+        statusView.setText("Ваш ход \u2014 белые");
+        newGameBtn.setEnabled(true);
+
+        if (withSound) {
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!mateSequence && !gameOver) playSfx("sounds/start.ogg");
+                }
+            }, 250);
+        }
+    }
+
+    private void updateMoves() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sanList.size(); i++) {
+            if (i % 2 == 0) sb.append(i / 2 + 1).append(". ");
+            sb.append(sanList.get(i)).append(' ');
+        }
+        String s = sb.toString().trim();
+        movesView.setText(s.length() == 0 ? "Ходов пока нет" : s);
+    }
+
+    // ------------------------------------------------------------------ ход игрока
+
+    @Override
+    public void onSquareTap(int sq) {
+        if (botThinking || gameOver || mateSequence) return;
+        int p = chess.board[sq];
+
+        if (selected < 0) {
+            if (p != 0 && Chess.colorOf(p) == Chess.WHITE) selectSquare(sq);
+            return;
+        }
+        if (sq == selected) {
+            deselect();
+            return;
+        }
+
+        boolean isTarget = false;
+        for (int i = 0; i < selectedMoves.size(); i++) {
+            if (Chess.to(selectedMoves.get(i)) == sq) {
+                isTarget = true;
+                break;
+            }
+        }
+        if (isTarget) {
+            // Есть ли превращение?
+            boolean promo = false;
+            for (int i = 0; i < selectedMoves.size(); i++) {
+                int m = selectedMoves.get(i);
+                if (Chess.to(m) == sq && Chess.promo(m) != 0) {
+                    promo = true;
+                    break;
+                }
+            }
+            if (promo) {
+                askPromotion(sq);
+            } else {
+                for (int i = 0; i < selectedMoves.size(); i++) {
+                    int m = selectedMoves.get(i);
+                    if (Chess.to(m) == sq) {
+                        applyPlayerMove(m);
+                        break;
+                    }
+                }
+            }
+            return;
+        }
+        if (p != 0 && Chess.colorOf(p) == Chess.WHITE) {
+            selectSquare(sq);
+        } else {
+            deselect();
+        }
+    }
+
+    private void selectSquare(int sq) {
+        selected = sq;
+        selectedMoves = chess.legalMovesFrom(sq);
+        List<Integer> dests = new ArrayList<>();
+        for (int i = 0; i < selectedMoves.size(); i++) {
+            int t = Chess.to(selectedMoves.get(i));
+            if (!dests.contains(t)) dests.add(t);
+        }
+        board.setSelection(sq, dests);
+    }
+
+    private void deselect() {
+        selected = -1;
+        selectedMoves.clear();
+        board.clearSelection();
+    }
+
+    private void askPromotion(final int to) {
+        final String[] names = {"Ферзь \u265B", "Ладья \u265C", "Слон \u265D", "Конь \u265E"};
+        final int[] types = {Chess.QUEEN, Chess.ROOK, Chess.BISHOP, Chess.KNIGHT};
+        new AlertDialog.Builder(this)
+                .setTitle("Превращение пешки")
+                .setItems(names, new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        for (int i = 0; i < selectedMoves.size(); i++) {
+                            int m = selectedMoves.get(i);
+                            if (Chess.to(m) == to && Chess.promo(m) == types[which]) {
+                                applyPlayerMove(m);
+                                return;
+                            }
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void applyPlayerMove(int move) {
+        int from = Chess.from(move), to = Chess.to(move);
+        String san = chess.moveToSan(move);
+
+        boolean capturedBlunder = (from == blunderSq) || (to == blunderSq);
+
+        chess.makeMove(move);
+        List<Integer> oppMoves = chess.legalMoves();
+        boolean oppInCheck = chess.inCheck(chess.side);
+        boolean playerMate = oppMoves.isEmpty() && oppInCheck;
+
+        selected = -1;
+        selectedMoves.clear();
+        board.clearSelection();
+        board.setLastMove(from, to);
+        board.setCheck(-1);
+
+        if (capturedBlunder) {
+            blunderSq = -1;
+            board.clearBlunder();
+        }
+        brilliantSq = to;
+        board.setBrilliant(to);
+
+        sanList.add(san);
+        updateMoves();
+        board.invalidate();
+
+        if (playerMate) {
+            gameOver = true;
+            botThinking = false;
+            statusView.setTextColor(COL_ACCENT);
+            statusView.setText("МАТ! Brilliant-\u043f\u043e\u0431\u0435\u0434\u0430 \uD83C\uDFC6");
+            newGameBtn.setEnabled(false);
+            startMateSequence();
+            return;
+        }
+        if (oppMoves.isEmpty()) {
+            gameOver = true;
+            statusView.setTextColor(COL_MUTED);
+            statusView.setText("Пат \u2014 ничья");
+            return;
+        }
+
+        // Любой ход игрока — отрывок 1:42–1:46
+        playSfx("sounds/move.ogg");
+
+        botThinking = true;
+        statusView.setTextColor(COL_MUTED);
+        statusView.setText("Stockfish Lv1 думает\u2026");
+        handler.postDelayed(botTask, 600);
+    }
+
+    // ------------------------------------------------------------------ ход бота
+
+    private void doBotMove() {
+        if (gameOver || !botThinking) return;
+        if (chess.side != Chess.BLACK) {
+            botThinking = false;
+            return;
+        }
+        int move = bot.chooseMove(chess);
+        botThinking = false;
+        if (move == 0) return;
+
+        int from = Chess.from(move), to = Chess.to(move);
+        String san = chess.moveToSan(move);
+
+        boolean botCapturedBrilliant = (from == brilliantSq) || (to == brilliantSq);
+
+        chess.makeMove(move);
+
+        if (botCapturedBrilliant) {
+            brilliantSq = -1;
+            board.clearBrilliant();
+        }
+        blunderSq = to;
+        board.setBlunder(to);
+
+        board.setLastMove(from, to);
+        List<Integer> playerMoves = chess.legalMoves();
+        boolean playerInCheck = chess.inCheck(Chess.WHITE);
+        board.setCheck(playerInCheck ? chess.kingSquare(Chess.WHITE) : -1);
+
+        sanList.add(san);
+        updateMoves();
+        board.invalidate();
+
+        if (playerMoves.isEmpty()) {
+            gameOver = true;
+            if (playerInCheck) {
+                statusView.setTextColor(COL_RED);
+                statusView.setText("Мат. Бот Stockfish Lv1 победил \uD83D\uDE08");
+            } else {
+                statusView.setTextColor(COL_MUTED);
+                statusView.setText("Пат \u2014 ничья");
+            }
+        } else {
+            statusView.setTextColor(playerInCheck ? COL_RED : COL_TEXT);
+            statusView.setText(playerInCheck ? "Вам шах! Ваш ход" : "Ваш ход");
+        }
+    }
+
+    // ------------------------------------------------------------------ звук и мат
+
+    private AudioAttributes gameAttrs() {
+        return new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+    }
+
+    private void stopSfx() {
+        if (sfxPlayer != null) {
+            try {
+                sfxPlayer.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                sfxPlayer.release();
+            } catch (Exception ignored) {
+            }
+            sfxPlayer = null;
+        }
+    }
+
+    private void stopMate() {
+        if (matePlayer != null) {
+            try {
+                matePlayer.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                matePlayer.release();
+            } catch (Exception ignored) {
+            }
+            matePlayer = null;
+        }
+    }
+
+    private void playSfx(String path) {
+        try {
+            stopSfx();
+            AssetFileDescriptor afd = getAssets().openFd(path);
+            MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(gameAttrs());
+            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            mp.setVolume(1f, 1f);
+            mp.prepare();
+            mp.start();
+            sfxPlayer = mp;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void startMateSequence() {
+        mateSequence = true;
+        videoLaunched = false;
+        handler.removeCallbacks(botTask);
+        stopSfx();
+        // Сначала звук мата 1:46–1:51, после него — полноэкранное видео
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                playMateSound();
+            }
+        }, 200);
+        // Страховка: если звук по какой-то причине не дошёл до конца
+        handler.postDelayed(mateFallback, 7000);
+    }
+
+    private void playMateSound() {
+        if (videoLaunched) return;
+        try {
+            stopMate();
+            AssetFileDescriptor afd = getAssets().openFd("sounds/mate.ogg");
+            MediaPlayer mp = new MediaPlayer();
+            mp.setAudioAttributes(gameAttrs());
+            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            mp.setVolume(1f, 1f);
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer m) {
+                    launchVideo();
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer m, int what, int extra) {
+                    launchVideo();
+                    return true;
+                }
+            });
+            mp.prepare();
+            mp.start();
+            matePlayer = mp;
+        } catch (Exception e) {
+            launchVideo();
+        }
+    }
+
+    private void launchVideo() {
+        if (videoLaunched) return;
+        videoLaunched = true;
+        handler.removeCallbacks(mateFallback);
+        handler.removeCallbacks(botTask);
+        stopMate();
+        Intent i = new Intent(this, VideoActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        startActivity(i);
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        stopSfx();
+        stopMate();
+        super.onDestroy();
+    }
+}

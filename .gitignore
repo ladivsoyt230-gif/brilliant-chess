@@ -1,0 +1,19 @@
+# локальные артефакты сборки
+build/
+dist/
+.sdk/
+*.log
+
+# Android
+*.iml
+.idea/
+.gradle/
+local.properties
+
+# временные файлы
+*.tmp
+*.bak
+
+# bootanimation.zip собирается из видео при сборке (tools/make_bootanim.py)
+app/assets/bootanimation.zip
+inbox/
