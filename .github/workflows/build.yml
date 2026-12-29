@@ -23,8 +23,16 @@ jobs:
 
       - name: Install ffmpeg (для сборки bootanimation.zip из видео)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+          set -e
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            # статическая сборка ffmpeg из PyPI-пакета — быстрее и надёжнее apt-get
+            python3 -m pip install --quiet imageio-ffmpeg
+            FF=$(python3 -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
+            mkdir -p "$HOME/.local/bin"
+            ln -sf "$FF" "$HOME/.local/bin/ffmpeg"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+          ffmpeg -version 2>/dev/null | head -1 || "$HOME/.local/bin/ffmpeg" -version | head -1
 
       - name: Build APK (aapt2 + javac + d8 + zipalign + apksigner)
         run: bash tools/build.sh
