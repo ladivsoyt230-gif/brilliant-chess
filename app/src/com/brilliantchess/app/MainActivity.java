@@ -313,8 +313,6 @@ public class MainActivity extends Activity implements BoardView.Listener {
         int from = Chess.from(move), to = Chess.to(move);
         String san = chess.moveToSan(move);
 
-        boolean capturedBlunder = (from == blunderSq) || (to == blunderSq);
-
         chess.makeMove(move);
         List<Integer> oppMoves = chess.legalMoves();
         boolean oppInCheck = chess.inCheck(chess.side);
@@ -326,7 +324,9 @@ public class MainActivity extends Activity implements BoardView.Listener {
         board.setLastMove(from, to);
         board.setCheck(-1);
 
-        if (capturedBlunder) {
+        // Иконка Blunder гаснет, если фигура бота с этой клетки исчезла
+        // (взята обычным ходом, на проходе или сама ушла)
+        if (blunderSq >= 0 && (chess.board[blunderSq] & 24) != Chess.BLACK) {
             blunderSq = -1;
             board.clearBlunder();
         }
@@ -377,11 +377,10 @@ public class MainActivity extends Activity implements BoardView.Listener {
         int from = Chess.from(move), to = Chess.to(move);
         String san = chess.moveToSan(move);
 
-        boolean botCapturedBrilliant = (from == brilliantSq) || (to == brilliantSq);
-
         chess.makeMove(move);
 
-        if (botCapturedBrilliant) {
+        // Иконка Brilliant гаснет, если фигура игрока с этой клетки исчезла
+        if (brilliantSq >= 0 && (chess.board[brilliantSq] & 24) != Chess.WHITE) {
             brilliantSq = -1;
             board.clearBrilliant();
         }
