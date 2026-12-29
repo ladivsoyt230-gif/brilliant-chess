@@ -51,6 +51,116 @@ public class BoardView extends View {
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF iconRect = new RectF();
 
+    // --- сценарный слой «Дебют Чингисхана» ---
+    private int flashSq = -1, flashColor = 0;
+    private int markSq = -1, markColor = 0;
+    private String markText = null;
+    private int highlightRank = -1, highlightRankColor = 0; // 0..7 снизу (0 = 1-я горизонталь)
+    private int recolorSq = -1;
+    private float recolorT = 0f;
+    private final java.util.List<Slide> slides = new java.util.ArrayList<>();
+    private final Paint markFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Летящая фигура сценарной анимации: от fromSq к toSq, t = 0..1. */
+    public static final class Slide {
+        public final int piece, fromSq, toSq;
+        public final float t;
+
+        public Slide(int piece, int fromSq, int toSq, float t) {
+            this.piece = piece;
+            this.fromSq = fromSq;
+            this.toSq = toSq;
+            this.t = Math.max(0f, Math.min(1f, t));
+        }
+    }
+
+    public void clearScenarioLayer() {
+        flashSq = -1;
+        markSq = -1;
+        markText = null;
+        highlightRank = -1;
+        recolorSq = -1;
+        recolorT = 0f;
+        slides.clear();
+        invalidate();
+    }
+
+    public void setFlash(int sq, int color) {
+        flashSq = sq;
+        flashColor = color;
+        invalidate();
+    }
+
+    public void clearFlash() {
+        flashSq = -1;
+        invalidate();
+    }
+
+    public void setMark(int sq, String text, int color) {
+        markSq = sq;
+        markText = text;
+        markColor = color;
+        invalidate();
+    }
+
+    public void clearMark() {
+        markSq = -1;
+        markText = null;
+        invalidate();
+    }
+
+    public void setRankHighlight(int rank0to7, int color) {
+        highlightRank = rank0to7;
+        highlightRankColor = color;
+        invalidate();
+    }
+
+    public void clearRankHighlight() {
+        highlightRank = -1;
+        invalidate();
+    }
+
+    public void setRecolor(int sq, float t) {
+        recolorSq = sq;
+        recolorT = Math.max(0f, Math.min(1f, t));
+        invalidate();
+    }
+
+    public void clearRecolor() {
+        recolorSq = -1;
+        recolorT = 0f;
+        invalidate();
+    }
+
+    public void setSlides(java.util.List<Slide> s) {
+        slides.clear();
+        if (s != null) slides.addAll(s);
+        invalidate();
+    }
+
+    public void clearSlides() {
+        if (!slides.isEmpty()) {
+            slides.clear();
+            invalidate();
+        }
+    }
+
+    private boolean isSlideFrom(int sq) {
+        for (int i = 0; i < slides.size(); i++) {
+            if (slides.get(i).fromSq == sq) return true;
+        }
+        return false;
+    }
+
+    private static int blendColor(int c1, int c2, float t) {
+        int a = (int) (((c1 >>> 24) & 0xff) + ((((c2 >>> 24) & 0xff) - ((c1 >>> 24) & 0xff)) * t));
+        int r = (int) (((c1 >>> 16) & 0xff) + ((((c2 >>> 16) & 0xff) - ((c1 >>> 16) & 0xff)) * t));
+        int g = (int) (((c1 >>> 8) & 0xff) + ((((c2 >>> 8) & 0xff) - ((c1 >>> 8) & 0xff)) * t));
+        int b = (int) ((c1 & 0xff) + (((c2 & 0xff) - (c1 & 0xff)) * t));
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
     public BoardView(Context ctx) {
         super(ctx);
         glyphFill.setStyle(Paint.Style.FILL);
@@ -62,6 +172,14 @@ public class BoardView extends View {
         Typeface face = Typeface.create("sans-serif", Typeface.NORMAL);
         glyphFill.setTypeface(face);
         glyphStroke.setTypeface(face);
+        Typeface bold = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
+        markFill.setStyle(Paint.Style.FILL);
+        markFill.setTextAlign(Paint.Align.RIGHT);
+        markFill.setTypeface(bold);
+        markStroke.setStyle(Paint.Style.STROKE);
+        markStroke.setStrokeJoin(Paint.Join.ROUND);
+        markStroke.setTextAlign(Paint.Align.RIGHT);
+        markStroke.setTypeface(bold);
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeCap(Paint.Cap.ROUND);
         try (InputStream in = ctx.getAssets().open("icons/brilliant.png")) {
@@ -175,6 +293,20 @@ public class BoardView extends View {
             }
         }
 
+        // 1b. Сценарные подсветки: горизонталь, клетка
+        if (highlightRank >= 0) {
+            float y = (7 - highlightRank) * s;
+            fill.setShader(null);
+            fill.setColor(highlightRankColor);
+            canvas.drawRect(0, y, getWidth(), y + s, fill);
+        }
+        if (flashSq >= 0) {
+            int fc = flashSq & 7, fr = 7 - (flashSq >> 3);
+            fill.setShader(null);
+            fill.setColor(flashColor);
+            canvas.drawRect(fc * s, fr * s, (fc + 1) * s, (fr + 1) * s, fill);
+        }
+
         // 2. Точки/кольца допустимых ходов
         for (Integer t : targets) {
             int col = t & 7, row = 7 - (t >> 3);
@@ -190,20 +322,41 @@ public class BoardView extends View {
             }
         }
 
-        // 3. Фигуры
+        // 3. Фигуры (фигуры из летящих слайдов рисуются отдельно в интерполяции)
         for (int sq = 0; sq < 64; sq++) {
+            if (isSlideFrom(sq)) continue;
             int p = chess.board[sq];
             if (p == 0) continue;
             int col = sq & 7, row = 7 - (sq >> 3);
-            drawPiece(canvas, p, col * s, row * s, s);
+            drawPiece(canvas, p, col * s, row * s, s, sq);
+        }
+        for (int i = 0; i < slides.size(); i++) {
+            Slide sl = slides.get(i);
+            float fx = (sl.fromSq & 7) * s, fy = (7 - (sl.fromSq >> 3)) * s;
+            float tx = (sl.toSq & 7) * s, ty = (7 - (sl.toSq >> 3)) * s;
+            drawPiece(canvas, sl.piece, fx + (tx - fx) * sl.t, fy + (ty - fy) * sl.t, s, -1);
         }
 
         // 4. Иконки Brilliant (игрок) и Blunder (бот) в левом верхнем углу клетки
         drawBadge(canvas, brilliantBmp, brilliantSq, brilliantAt, s, now);
         drawBadge(canvas, blunderBmp, blunderSq, blunderAt, s, now);
+
+        // 5. Сценарные отметки «??» / «!!»
+        if (markSq >= 0 && markText != null) {
+            int mc = markSq & 7, mr = 7 - (markSq >> 3);
+            float tx = mc * s + s * 0.94f;
+            float ty = mr * s + s * 0.46f;
+            markFill.setTextSize(s * 0.62f);
+            markStroke.setTextSize(s * 0.62f);
+            markStroke.setStrokeWidth(s * 0.09f);
+            markStroke.setColor(0xDD000000);
+            markFill.setColor(markColor);
+            canvas.drawText(markText, tx, ty, markStroke);
+            canvas.drawText(markText, tx, ty, markFill);
+        }
     }
 
-    private void drawPiece(Canvas c, int p, float x, float y, float s) {
+    private void drawPiece(Canvas c, int p, float x, float y, float s, int sq) {
         int color = p & 24, t = p & 7;
         String g = GLYPH[t];
         float size = s * 0.90f;
@@ -214,10 +367,18 @@ public class BoardView extends View {
         float cy = y + s / 2f - (fm.ascent + fm.descent) / 2f;
         boolean white = color == Chess.WHITE;
 
+        int strokeColor = white ? 0xFF2B2B2B : 0xFFF3E7C9;
+        int fillColor = white ? 0xFFFCFCFC : 0xFF1A1A1A;
+        if (sq >= 0 && sq == recolorSq) {
+            // Плавная перекраска белого короля в чёрного
+            fillColor = blendColor(0xFFFCFCFC, 0xFF1A1A1A, recolorT);
+            strokeColor = blendColor(0xFF2B2B2B, 0xFFF3E7C9, recolorT);
+        }
+
         glyphStroke.setStrokeWidth(s * (white ? 0.05f : 0.04f));
-        glyphStroke.setColor(white ? 0xFF2B2B2B : 0xFFF3E7C9);
+        glyphStroke.setColor(strokeColor);
         c.drawText(g, cx, cy, glyphStroke);
-        glyphFill.setColor(white ? 0xFFFCFCFC : 0xFF1A1A1A);
+        glyphFill.setColor(fillColor);
         c.drawText(g, cx, cy, glyphFill);
     }
 
