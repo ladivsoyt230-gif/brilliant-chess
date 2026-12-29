@@ -120,6 +120,11 @@ public final class GenghisScenario {
             updateText(lastPos);
             if (lastPos >= VICTORY_MS) showVictory();
             if (!running) return;
+            if (lastPos >= DURATION_MS) {
+                // Конец сценария (в т.ч. если аудио не запустилось и идём по системным часам)
+                finishInternal();
+                return;
+            }
             handler.postDelayed(this, 20);
         }
     };

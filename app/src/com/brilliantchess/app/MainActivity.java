@@ -118,7 +118,10 @@ public class MainActivity extends Activity implements BoardView.Listener {
                 genghisRunning = false;
                 gameOver = true;
                 botThinking = false;
-                newGameBtn.setEnabled(true);
+                // Конец сценария «Дебюта Чингисхана» считаем матом:
+                // звук мата (1:46–1:51), затем полноэкранное видео («эдит»), bootanimation и закрытие.
+                newGameBtn.setEnabled(false);
+                startMateSequence();
             }
         });
         newGame(true);
