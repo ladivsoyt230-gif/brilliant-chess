@@ -7,8 +7,9 @@ import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.DisplayMetrics;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -16,20 +17,19 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.TextView;
 
 /**
- * Полноэкранное видео после звука мата. Когда видео заканчивается:
- *  1) через root устанавливается bootanimation.zip (без звука, из этого же видео);
- *  2) телефон перезагружается.
+ * Полноэкранное видео после звука мата.
+ *
+ * Когда видео заканчивается — без логов на экране и без перезагрузки:
+ *  1) тихо устанавливается bootanimation.zip (то же видео, без звука) через root;
+ *  2) приложение просто закрывается.
  */
 public class VideoActivity extends Activity implements SurfaceHolder.Callback {
 
     private SurfaceView surfaceView;
-    private TextView infoView;
     private MediaPlayer player;
-    private boolean sequenceDone = false;
-    private boolean backAllowed = false;
+    private boolean sequenceStarted = false;
     private boolean prepared = false;
 
     @Override
@@ -53,24 +53,8 @@ public class VideoActivity extends Activity implements SurfaceHolder.Callback {
                 FrameLayout.LayoutParams.MATCH_PARENT, 600, Gravity.CENTER);
         root.addView(surfaceView, slp);
 
-        infoView = new TextView(this);
-        infoView.setTextColor(0xFFE8ECF4);
-        infoView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        infoView.setGravity(Gravity.CENTER);
-        infoView.setPadding(dp(24), dp(16), dp(24), dp(48));
-        infoView.setShadowLayer(6f, 0f, 2f, Color.BLACK);
-        infoView.setText("");
-        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        root.addView(infoView, ilp);
-
         setContentView(root);
         surfaceView.getHolder().addCallback(this);
-    }
-
-    private int dp(float v) {
-        return (int) (getResources().getDisplayMetrics().density * v + 0.5f);
     }
 
     private void applyImmersive() {
@@ -87,7 +71,7 @@ public class VideoActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && !backAllowed) applyImmersive();
+        if (hasFocus && !sequenceStarted) applyImmersive();
     }
 
     @Override
@@ -97,13 +81,12 @@ public class VideoActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        // Если поверхность пересоздалась до старта воспроизведения
-        if (!prepared && !sequenceDone) startPlayback(holder);
+        if (!prepared && !sequenceStarted) startPlayback(holder);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        // ничего: видео короткое, активность не сворачивается
+        // видео короткое, активность не сворачивается
     }
 
     private void startPlayback(SurfaceHolder holder) {
@@ -141,13 +124,14 @@ public class VideoActivity extends Activity implements SurfaceHolder.Callback {
             player.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override
                 public boolean onError(MediaPlayer mp, int what, int extra) {
-                    showError("Ошибка воспроизведения видео (" + what + "/" + extra + ")");
+                    // без логов: даже если видео не проигралось — молча ставим bootanimation и закрываемся
+                    onVideoFinished();
                     return true;
                 }
             });
             player.prepareAsync();
         } catch (Exception e) {
-            showError("Не удалось открыть видео: " + e);
+            onVideoFinished();
         }
     }
 
@@ -165,42 +149,29 @@ public class VideoActivity extends Activity implements SurfaceHolder.Callback {
         surfaceView.setLayoutParams(lp);
     }
 
-    private void showError(final String message) {
-        backAllowed = true;
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                infoView.setText(message + "\nНажмите «Назад», чтобы вернуться");
-            }
-        });
-    }
-
     private void onVideoFinished() {
-        if (sequenceDone) return;
-        sequenceDone = true;
-        infoView.setText("Видео завершено.\nУстанавливаю bootanimation.zip через root\u2026");
+        if (sequenceStarted) return;
+        sequenceStarted = true;
         final android.content.Context app = getApplicationContext();
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                final String log = BootAnimInstaller.install(app);
-                final boolean ok = log.contains("RESULT_OK");
+                // тихая установка bootanimation.zip через root; результат нигде не показываем
+                try {
+                    BootAnimInstaller.install(app);
+                } catch (Exception ignored) {
+                }
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        if (ok) {
-                            infoView.setText("bootanimation.zip установлен.\nПерезагрузка\u2026");
-                            infoView.postDelayed(new Runnable() {
-                                @Override
-                                public void run() {
-                                    BootAnimInstaller.reboot();
-                                }
-                            }, 1500);
-                        } else {
-                            backAllowed = true;
-                            infoView.setText("Не удалось установить bootanimation.zip.\n"
-                                    + "Нужны root-права (su).\n\n" + tail(log, 900));
-                        }
+                        // закрываем приложение целиком, без перезагрузки
+                        finishAffinity();
+                        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                android.os.Process.killProcess(android.os.Process.myPid());
+                            }
+                        }, 250);
                     }
                 });
             }
@@ -208,18 +179,10 @@ public class VideoActivity extends Activity implements SurfaceHolder.Callback {
         t.start();
     }
 
-    private static String tail(String s, int max) {
-        if (s == null) return "";
-        s = s.trim();
-        return s.length() <= max ? s : s.substring(s.length() - max);
-    }
-
     @Override
     public void onBackPressed() {
-        if (backAllowed) {
-            super.onBackPressed();
-        }
-        // во время видео и установки назад нельзя
+        // во время видео назад нельзя; после его окончания — можно
+        if (sequenceStarted) super.onBackPressed();
     }
 
     @Override

@@ -11,7 +11,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 
 /**
- * Установка bootanimation.zip (без звука) через root и перезагрузка.
+ * Установка bootanimation.zip (без звука) через root, без перезагрузки и без лога на экране.
  *
  * Что делает скрипт (запускается от root через `su -c`):
  *  1) Если есть /data/adb/modules (Magisk / KernelSU / APatch) — создаёт модуль
@@ -22,7 +22,9 @@ import java.io.OutputStreamWriter;
  *     предварительно пытаясь перемонтировать раздел в rw (для других видов root).
  *  3) Копирует в /data/local/bootanimation.zip (старый путь).
  *  4) Оригинальные bootanimation.zip сохраняются в /data/local/brilliant_bootanim_backup.
- * После этого приложение выполняет `su -c reboot`.
+ *
+ * Перезагрузки нет: после установки приложение просто закрывается (см. VideoActivity).
+ * Лог нигде не показывается — метод возвращает его только для отладки.
  */
 public final class BootAnimInstaller {
 
@@ -70,14 +72,6 @@ public final class BootAnimInstaller {
             sb.append("RESULT_FAIL\n");
         }
         return sb.toString();
-    }
-
-    /** Перезагрузка через root. */
-    public static void reboot() {
-        try {
-            new ProcessBuilder("su", "-c", "reboot").start();
-        } catch (Exception ignored) {
-        }
     }
 
     private static String buildScript(String srcPath) {
