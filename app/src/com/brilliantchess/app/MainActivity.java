@@ -19,15 +19,16 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Главный экран: игрок (белые) против бота «Stockfish Lv1» (чёрные).
  *
- * Звуки (вырезаны из присланного mp3):
+ * Звуки (вырезаны из присланного mp3), проигрываются очередью и никогда не обрывают друг друга:
  *   start.ogg  0:00–0:05 — в начале каждой партии;
- *   move.ogg   1:42–1:46 — после каждого хода игрока;
+ *   move.ogg   1:43–1:46 — после каждого хода игрока;
  *   mate.ogg   1:46–1:51 — при мате, который ставит игрок; после него запускается видео.
  *
  * Иконки:
@@ -61,7 +62,11 @@ public class MainActivity extends Activity implements BoardView.Listener {
 
     private int brilliantSq = -1, blunderSq = -1;
 
-    private MediaPlayer sfxPlayer, matePlayer;
+    /** Очередь звуков: каждый звук доигрывает до конца, следующие ждут и не прерывают его. */
+    private static final int MAX_PENDING_SFX = 8;
+    private static final String SFX_MATE = "sounds/mate.ogg";
+    private MediaPlayer sfxPlayer;
+    private final ArrayDeque<String> sfxQueue = new ArrayDeque<>();
 
     private final Runnable botTask = new Runnable() {
         @Override
@@ -175,8 +180,8 @@ public class MainActivity extends Activity implements BoardView.Listener {
         if (mateSequence) return;
         handler.removeCallbacks(botTask);
         handler.removeCallbacks(mateFallback);
-        stopSfx();
-        stopMate();
+        // Текущий звук не обрываем: он доиграет, а звук новой партии встанет в очередь.
+        sfxQueue.clear();
 
         chess.reset();
         bot = new Bot(System.currentTimeMillis());
@@ -203,7 +208,7 @@ public class MainActivity extends Activity implements BoardView.Listener {
             handler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (!mateSequence && !gameOver) playSfx("sounds/start.ogg");
+                    if (!mateSequence && !gameOver) enqueueSfx("sounds/start.ogg");
                 }
             }, 250);
         }
@@ -353,8 +358,8 @@ public class MainActivity extends Activity implements BoardView.Listener {
             return;
         }
 
-        // Любой ход игрока — отрывок 1:42–1:46
-        playSfx("sounds/move.ogg");
+        // Любой ход игрока — отрывок 1:43–1:46 (встаёт в очередь, не прерывая предыдущий звук)
+        enqueueSfx("sounds/move.ogg");
 
         botThinking = true;
         statusView.setTextColor(COL_MUTED);
@@ -420,7 +425,80 @@ public class MainActivity extends Activity implements BoardView.Listener {
                 .build();
     }
 
-    private void stopSfx() {
+    /** Добавляет звук в очередь. Текущий звук никогда не обрывается — следующий ждёт своей очереди. */
+    private void enqueueSfx(String path) {
+        if (!SFX_MATE.equals(path) && sfxQueue.size() >= MAX_PENDING_SFX) {
+            return; // защита от бесконечной очереди при очень быстрой игре
+        }
+        sfxQueue.addLast(path);
+        pumpSfx();
+    }
+
+    /** Запускает следующий звук из очереди, если сейчас ничего не играет. */
+    private void pumpSfx() {
+        if (sfxPlayer != null) return;
+        final String next = sfxQueue.pollFirst();
+        if (next == null) return;
+
+        MediaPlayer mp = null;
+        try {
+            AssetFileDescriptor afd = getAssets().openFd(next);
+            mp = new MediaPlayer();
+            mp.setAudioAttributes(gameAttrs());
+            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+            mp.setVolume(1f, 1f);
+            final MediaPlayer player = mp;
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer m) {
+                    onSfxFinished(player, next);
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer m, int what, int extra) {
+                    onSfxFinished(player, next);
+                    return true;
+                }
+            });
+            mp.prepare();
+            mp.start();
+            sfxPlayer = mp;
+        } catch (Exception e) {
+            if (mp != null) {
+                try {
+                    mp.release();
+                } catch (Exception ignored) {
+                }
+            }
+            onSfxFailed(next);
+        }
+    }
+
+    private void onSfxFinished(MediaPlayer mp, String path) {
+        if (sfxPlayer != mp) return; // уже обработан (error + completion) или сброшен
+        sfxPlayer = null;
+        try {
+            mp.release();
+        } catch (Exception ignored) {
+        }
+        if (SFX_MATE.equals(path)) {
+            // Звук мата (1:46–1:51) доиграл до конца — запускаем полноэкранное видео
+            launchVideo();
+        }
+        pumpSfx();
+    }
+
+    private void onSfxFailed(String path) {
+        if (SFX_MATE.equals(path)) {
+            // Звук мата не смог загрузиться — всё равно запускаем видео
+            launchVideo();
+        }
+        pumpSfx();
+    }
+
+    private void releaseSfx() {
+        sfxQueue.clear();
         if (sfxPlayer != null) {
             try {
                 sfxPlayer.stop();
@@ -434,79 +512,15 @@ public class MainActivity extends Activity implements BoardView.Listener {
         }
     }
 
-    private void stopMate() {
-        if (matePlayer != null) {
-            try {
-                matePlayer.stop();
-            } catch (Exception ignored) {
-            }
-            try {
-                matePlayer.release();
-            } catch (Exception ignored) {
-            }
-            matePlayer = null;
-        }
-    }
-
-    private void playSfx(String path) {
-        try {
-            stopSfx();
-            AssetFileDescriptor afd = getAssets().openFd(path);
-            MediaPlayer mp = new MediaPlayer();
-            mp.setAudioAttributes(gameAttrs());
-            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
-            mp.setVolume(1f, 1f);
-            mp.prepare();
-            mp.start();
-            sfxPlayer = mp;
-        } catch (Exception ignored) {
-        }
-    }
-
     private void startMateSequence() {
         mateSequence = true;
         videoLaunched = false;
         handler.removeCallbacks(botTask);
-        stopSfx();
-        // Сначала звук мата 1:46–1:51, после него — полноэкранное видео
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                playMateSound();
-            }
-        }, 200);
+        // Звук мата 1:46–1:51 встаёт в очередь: если ещё звучит предыдущий ход,
+        // он доиграет, затем прозвучит мат, и только потом откроется видео.
+        enqueueSfx(SFX_MATE);
         // Страховка: если звук по какой-то причине не дошёл до конца
-        handler.postDelayed(mateFallback, 7000);
-    }
-
-    private void playMateSound() {
-        if (videoLaunched) return;
-        try {
-            stopMate();
-            AssetFileDescriptor afd = getAssets().openFd("sounds/mate.ogg");
-            MediaPlayer mp = new MediaPlayer();
-            mp.setAudioAttributes(gameAttrs());
-            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
-            mp.setVolume(1f, 1f);
-            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                @Override
-                public void onCompletion(MediaPlayer m) {
-                    launchVideo();
-                }
-            });
-            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                @Override
-                public boolean onError(MediaPlayer m, int what, int extra) {
-                    launchVideo();
-                    return true;
-                }
-            });
-            mp.prepare();
-            mp.start();
-            matePlayer = mp;
-        } catch (Exception e) {
-            launchVideo();
-        }
+        handler.postDelayed(mateFallback, 45000);
     }
 
     private void launchVideo() {
@@ -514,7 +528,6 @@ public class MainActivity extends Activity implements BoardView.Listener {
         videoLaunched = true;
         handler.removeCallbacks(mateFallback);
         handler.removeCallbacks(botTask);
-        stopMate();
         Intent i = new Intent(this, VideoActivity.class);
         i.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         startActivity(i);
@@ -523,8 +536,7 @@ public class MainActivity extends Activity implements BoardView.Listener {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
-        stopSfx();
-        stopMate();
+        releaseSfx();
         super.onDestroy();
     }
 }
