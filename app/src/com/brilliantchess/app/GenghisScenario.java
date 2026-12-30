@@ -25,11 +25,11 @@ import java.util.Locale;
  *     по очереди слева направо (a7 → h7) превращаются в ладьи;
  *   - белый король e1 перекрашивается в чёрного, иконка Brilliant (brilliant.png);
  *   - ладьи слева направо съедают всех белых (фигуры и пешки), кроме пешки e4,
- *     и возвращаются на 7-ю горизонталь;
+ *     и остаются рядом с чёрным королём на 1-й горизонтали (a1–d1, f1–h1);
  *   - вокруг белой пешки e4 по очереди (по кругу) появляются чёрные ферзи и остаются
  *     держать её в плену до конца;
- *   - ладьи слева направо съедают свои фигуры на 8-й горизонтали и встают в ряд a8–h8
- *     в самом верху доски;
+ *   - ладьи слева направо летят наверх, съедают свои фигуры на 8-й горизонтали
+ *     и встают в ряд a8–h8 в самом верху доски;
  *   - верхняя горизонталь подсвечивается зелёным, объявляется победа.
  */
 public final class GenghisScenario {
@@ -92,7 +92,7 @@ public final class GenghisScenario {
     private static final int QUEEN_ANIM = 220;
     // Ладьи едят свои фигуры на 8-й горизонтали слева направо: 8 ладей по 500 мс (21–25 с)
     private static final int TOP_SLOT = 500;
-    private static final int TOP_SLIDE = 300;
+    private static final int TOP_SLIDE = 420;
 
     private static final int[] EVENT_TIMES = {
             0,                    // 0 старт: исходная позиция
@@ -357,11 +357,11 @@ public final class GenghisScenario {
                 // дальше ладьи слева направо едят белых в updateContinuous
                 break;
             case 9:
-                // финализация: белые (кроме пешки e4) съедены, ладьи снова на 7-й горизонтали
+                // финализация: белые (кроме пешки e4) съедены, ладьи остались рядом с королём e1
                 for (int f : SWEEP_FILES) {
                     chess.board[8 + f] = 0;
-                    chess.board[f] = 0;
-                    chess.board[48 + f] = Chess.ROOK | Chess.BLACK;
+                    chess.board[48 + f] = 0;
+                    chess.board[f] = Chess.ROOK | Chess.BLACK;
                 }
                 board.clearSlides();
                 break;
@@ -373,10 +373,15 @@ public final class GenghisScenario {
                 break;
             case 12:
                 board.clearFlash();
-                // дальше ладьи слева направо едят свои фигуры на 8-й горизонтали
+                // дальше ладьи слева направо летят наверх и едят свои фигуры на 8-й горизонтали
                 break;
             case 13:
                 for (int f = 0; f < 8; f++) {
+                    if (f == 4) {
+                        chess.board[52] = 0; // ладья e7 -> e8
+                    } else {
+                        chess.board[f] = 0;  // ладья с 1-й горизонтали -> 8-я
+                    }
                     chess.board[48 + f] = 0;
                     chess.board[56 + f] = Chess.ROOK | Chess.BLACK;
                 }
@@ -435,7 +440,7 @@ public final class GenghisScenario {
             board.setRecolor(4, (pos - EV_RECOLOR_START) / 2000f);
         }
 
-        // 4. Ладьи слева направо съедают всех белых, кроме пешки e4
+        // 4. Ладьи слева направо съедают всех белых, кроме пешки e4, и остаются рядом с королём e1
         if (pos >= EV_SWEEP_START && pos < SWEEP_END) {
             List<BoardView.Slide> slides = new ArrayList<>(1);
             for (int idx = 0; idx < SWEEP_FILES.length; idx++) {
@@ -444,23 +449,21 @@ public final class GenghisScenario {
                 int u = pos - s0;
                 if (u < 0) continue;
                 int sq7 = 48 + f, sq2 = 8 + f, sq1 = f;
-                // съедает пешку на f2 (по прибытии), затем фигуру на f1, затем возвращается
-                if (u >= 100) chess.board[sq2] = 0;
-                if (u >= 180) chess.board[sq1] = 0;
-                if (u < SWEEP_SLOT) {
-                    chess.board[sq7] = 0;
-                    if (u < 100) {
-                        slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
-                                sq7, sq2, u / 100f));
-                    } else if (u < 180) {
+                chess.board[sq7] = 0;
+                if (u < 100) {
+                    // спускается с 7-й горизонтали к пешке на f2
+                    slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
+                            sq7, sq2, u / 100f));
+                } else {
+                    chess.board[sq2] = 0; // пешка на f2 съедена
+                    if (u < 180) {
+                        // съедает фигуру на f1
                         slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
                                 sq2, sq1, (u - 100) / 80f));
                     } else {
-                        slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
-                                sq1, sq7, (u - 180) / 120f));
+                        // остаётся на 1-й горизонтали рядом с чёрным королём e1
+                        chess.board[sq1] = Chess.ROOK | Chess.BLACK;
                     }
-                } else {
-                    chess.board[sq7] = Chess.ROOK | Chess.BLACK; // вернулась на 7-ю горизонталь
                 }
             }
             board.setSlides(slides);
@@ -484,18 +487,20 @@ public final class GenghisScenario {
             }
         }
 
-        // 6. Ладьи слева направо съедают свои фигуры на 8-й горизонтали и встают в ряд
+        // 6. Ладьи слева направо летят наверх, съедают свои фигуры на 8-й горизонтали и встают в ряд
         if (pos >= EV_TOP_SWEEP_START && pos < EV_TOP_SWEEP_END) {
             List<BoardView.Slide> slides = new ArrayList<>(1);
             for (int f = 0; f < 8; f++) {
                 int s0 = EV_TOP_SWEEP_START + f * TOP_SLOT;
                 int u = pos - s0;
                 if (u < 0) continue;
-                int sq7 = 48 + f, sq8 = 56 + f;
-                chess.board[sq7] = 0;
+                // ладьи a1–d1, f1–h1 летят с 1-й горизонтали; ладья e7 — на e8
+                int sqFrom = (f == 4) ? 52 : f;
+                int sq8 = 56 + f;
+                chess.board[sqFrom] = 0;
                 if (u < TOP_SLIDE) {
                     slides.add(new BoardView.Slide(Chess.ROOK | Chess.BLACK,
-                            sq7, sq8, u / (float) TOP_SLIDE));
+                            sqFrom, sq8, u / (float) TOP_SLIDE));
                 } else {
                     chess.board[sq8] = Chess.ROOK | Chess.BLACK; // своя фигура сверху съедена
                 }
